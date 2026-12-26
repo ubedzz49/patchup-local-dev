@@ -1,0 +1,36 @@
+# one origin for the browser: web app, API, LiveKit signalling and presigned uploads
+{
+	admin off
+}
+
+:80 {
+	encode gzip
+
+	handle_path /api/* {
+		@internal path /internal /internal/*
+		respond @internal 404
+		reverse_proxy gateway:8080
+	}
+
+	handle_path /livekit/* {
+		reverse_proxy livekit:7880
+	}
+
+	# presigned uploads and downloads (voice notes, expert documents). urls are signed for the
+	# internal store host, so Host is put back before forwarding
+	handle /patchup-uploads/* {
+		request_body {
+			max_size 25MB
+		}
+		reverse_proxy objectstore:8333 {
+			header_up Host objectstore:8333
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			header_up -X-Forwarded-Port
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

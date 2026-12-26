@@ -1,0 +1,276 @@
+# The whole Patch Up stack on one machine. Service repos sit next to this folder.
+#   ./scripts/make-env.sh          # once: writes .env and s3.json from ~/.patchup/secrets.env
+#   docker compose up -d --build
+#   open http://localhost:8089
+# Separate project, network, volumes and ports from Unblur (which uses 8088), so both can run.
+# Only Caddy (8089) and LiveKit media (7891/tcp, 50100-50120/udp) are published, on 127.0.0.1.
+
+name: patchup
+
+x-node: &node
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+  networks: [backend]
+
+x-env: &env
+  NODE_ENV: production
+  LOG_LEVEL: info
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: patchup
+  INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+  IDENTITY_SERVICE_URL: http://identity-service:4000
+  CASE_SERVICE_URL: http://case-service:4001
+  PAYMENT_SERVICE_URL: http://payment-service:4002
+  MEETING_SERVICE_URL: http://meeting-service:4003
+  NOTIFY_SERVICE_URL: http://notify-service:4004
+  PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8089}
+
+x-s3: &s3
+  S3_ENDPOINT: http://objectstore:8333
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+  S3_SECRET_KEY: ${S3_SECRET_KEY}
+  UPLOADS_BUCKET: patchup-uploads
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: patchup
+      POSTGRES_USER: patchup_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/make-env.sh first}
+      DB_PASSWORD_IDENTITY: ${DB_PASSWORD_IDENTITY}
+      DB_PASSWORD_CASE: ${DB_PASSWORD_CASE}
+      DB_PASSWORD_PAYMENT: ${DB_PASSWORD_PAYMENT}
+      DB_PASSWORD_MEETING: ${DB_PASSWORD_MEETING}
+      DB_PASSWORD_NOTIFY: ${DB_PASSWORD_NOTIFY}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patchup_admin -d patchup"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [backend]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?run scripts/make-env.sh first}", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    networks: [backend]
+
+  objectstore:
+    image: chrislusf/seaweedfs:latest
+    restart: unless-stopped
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=1024"]
+    volumes:
+      - objdata:/data
+      - ./s3.json:/etc/seaweedfs/s3.json:ro
+    networks: [backend]
+
+  objectstore-init:
+    image: amazon/aws-cli:latest
+    depends_on: [objectstore]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        for i in $$(seq 1 60); do
+          for b in patchup-uploads patchup-recordings; do
+            aws --endpoint-url http://objectstore:8333 s3api head-bucket --bucket $$b 2>/dev/null || aws --endpoint-url http://objectstore:8333 s3 mb s3://$$b 2>/dev/null;
+          done;
+          aws --endpoint-url http://objectstore:8333 s3api head-bucket --bucket patchup-uploads 2>/dev/null &&
+            aws --endpoint-url http://objectstore:8333 s3api head-bucket --bucket patchup-recordings 2>/dev/null && exit 0;
+          sleep 2;
+        done; exit 1
+    networks: [backend]
+
+  identity-service:
+    <<: *node
+    build: ../identity-service
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      objectstore-init: { condition: service_completed_successfully }
+    environment:
+      <<: [*env, *s3]
+      PORT: "4000"
+      DB_USER: patchup_identity
+      DB_PASSWORD: ${DB_PASSWORD_IDENTITY}
+      DB_SCHEMA: identity
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      ADMIN_USERNAME: ${ADMIN_USERNAME}
+      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH}
+      # local build only: OTP codes come back in the API response (no SMS provider yet)
+      OTP_IN_RESPONSE: "true"
+      OTP_SENDS_PER_HOUR: "30"
+
+  case-service:
+    <<: *node
+    build: ../case-service
+    environment:
+      <<: [*env, *s3]
+      PORT: "4001"
+      DB_USER: patchup_case
+      DB_PASSWORD: ${DB_PASSWORD_CASE}
+      DB_SCHEMA: cases
+
+  payment-service:
+    <<: *node
+    build: ../payment-service
+    environment:
+      <<: *env
+      PORT: "4002"
+      DB_USER: patchup_payment
+      DB_PASSWORD: ${DB_PASSWORD_PAYMENT}
+      DB_SCHEMA: payments
+
+  meeting-service:
+    <<: *node
+    build: ../meeting-service
+    environment:
+      <<: *env
+      PORT: "4003"
+      DB_USER: patchup_meeting
+      DB_PASSWORD: ${DB_PASSWORD_MEETING}
+      DB_SCHEMA: meetings
+      LIVEKIT_URL: http://livekit:7880
+      LIVEKIT_PUBLIC_URL: /livekit
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      RECORD_SITTINGS: "true"
+      ROOM_EMPTY_TIMEOUT_S: "180"
+
+  notify-service:
+    <<: *node
+    build: ../notify-service
+    environment:
+      <<: *env
+      PORT: "4004"
+      DB_USER: patchup_notify
+      DB_PASSWORD: ${DB_PASSWORD_NOTIFY}
+      DB_SCHEMA: notify
+      DEV_SMS_INBOX: "true"
+
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    restart: unless-stopped
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        log_level: info
+        rtc:
+          tcp_port: 7891
+          port_range_start: 50100
+          port_range_end: 50120
+          use_external_ip: false
+          node_ip: 127.0.0.1
+        keys:
+          ${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}
+        webhook:
+          api_key: ${LIVEKIT_API_KEY}
+          urls: [http://meeting-service:4003/webhooks/livekit]
+        redis:
+          address: redis:6379
+          password: ${REDIS_PASSWORD}
+    depends_on:
+      redis: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:7891:7891/tcp"
+      - "127.0.0.1:50100-50120:50100-50120/udp"
+    networks: [backend]
+
+  # records every speaker's audio into the private recordings bucket (track egress, no browser)
+  egress:
+    image: livekit/egress:v1.16.0
+    restart: unless-stopped
+    network_mode: "service:livekit"
+    cap_add: [SYS_ADMIN]
+    depends_on: [livekit, objectstore]
+    environment:
+      EGRESS_CONFIG_BODY: |
+        log_level: info
+        api_key: ${LIVEKIT_API_KEY}
+        api_secret: ${LIVEKIT_API_SECRET}
+        ws_url: ws://127.0.0.1:7880
+        redis:
+          address: redis:6379
+          password: ${REDIS_PASSWORD}
+        storage:
+          s3:
+            access_key: ${S3_ACCESS_KEY}
+            secret: ${S3_SECRET_KEY}
+            endpoint: http://objectstore:8333
+            region: us-east-1
+            bucket: patchup-recordings
+            force_path_style: true
+
+  gateway:
+    build: ../gateway
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      LOG_LEVEL: info
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      PUBLIC_ROUTES: /auth,/public,/internal
+      TRUST_PROXY_HEADERS: "true"
+      ROUTES: >-
+        [{"prefix":"/auth","upstream":"http://identity-service:4000"},
+        {"prefix":"/users","upstream":"http://identity-service:4000"},
+        {"prefix":"/experts","upstream":"http://identity-service:4000"},
+        {"prefix":"/admin/experts","upstream":"http://identity-service:4000"},
+        {"prefix":"/admin/users","upstream":"http://identity-service:4000"},
+        {"prefix":"/cases","upstream":"http://case-service:4001"},
+        {"prefix":"/public/party","upstream":"http://case-service:4001"},
+        {"prefix":"/admin/cases","upstream":"http://case-service:4001"},
+        {"prefix":"/payments","upstream":"http://payment-service:4002"},
+        {"prefix":"/payouts","upstream":"http://payment-service:4002"},
+        {"prefix":"/admin/payments","upstream":"http://payment-service:4002"},
+        {"prefix":"/admin/payouts","upstream":"http://payment-service:4002"},
+        {"prefix":"/admin/revenue","upstream":"http://payment-service:4002"},
+        {"prefix":"/notifications","upstream":"http://notify-service:4004"},
+        {"prefix":"/public/dev-sms","upstream":"http://notify-service:4004"},
+        {"prefix":"/admin/sms","upstream":"http://notify-service:4004"}]
+    depends_on: [identity-service]
+    networks: [backend]
+
+  web:
+    build:
+      context: ../web
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /api
+    restart: unless-stopped
+    networks: [backend]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["127.0.0.1:8089:80"]
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro]
+    depends_on: [gateway, web, livekit, objectstore]
+    networks: [backend]
+
+networks:
+  backend: {}
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  objdata: {}

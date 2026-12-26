@@ -1,0 +1,4 @@
+.env
+s3.json
+node_modules
+out
