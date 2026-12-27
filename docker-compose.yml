@@ -239,6 +239,8 @@ services:
         {"prefix":"/experts","upstream":"http://identity-service:4000"},
         {"prefix":"/admin/experts","upstream":"http://identity-service:4000"},
         {"prefix":"/admin/users","upstream":"http://identity-service:4000"},
+        {"prefix":"/admin/verify-calls","upstream":"http://identity-service:4000"},
+        {"prefix":"/verify-calls","upstream":"http://identity-service:4000"},
         {"prefix":"/cases","upstream":"http://case-service:4001"},
         {"prefix":"/public/party","upstream":"http://case-service:4001"},
         {"prefix":"/admin/cases","upstream":"http://case-service:4001"},
