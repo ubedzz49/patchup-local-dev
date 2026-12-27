@@ -14,6 +14,10 @@ umask 077
     v="$(get $k)"; [ -n "$v" ] || { echo "missing $k in $SRC" >&2; exit 1; }
     printf "%s='%s'\n" "$k" "$v"
   done
+  # optional: Cloudflare Workers AI for the panel's AI transcripts (v5), shared with Unblur
+  for k in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_AI_TOKEN; do
+    v="$(get $k)"; [ -z "$v" ] || printf "%s='%s'\n" "$k" "$v"
+  done
 } > "$DIR/.env"
 printf '{"identities":[{"name":"patchup","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}\n' "$(get S3_ACCESS_KEY)" "$(get S3_SECRET_KEY)" > "$DIR/s3.json"
 chmod 644 "$DIR/s3.json"

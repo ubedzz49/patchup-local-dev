@@ -156,6 +156,14 @@ services:
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
       RECORD_SITTINGS: "true"
       ROOM_EMPTY_TIMEOUT_S: "180"
+      # v5 AI transcript + summary per sitting for the panel: Cloudflare Workers AI first, then the
+      # host's local whisper-server and Ollama (same ones Unblur uses) when the daily allowance runs out
+      AI_NOTES: "on"
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_AI_TOKEN: ${CLOUDFLARE_AI_TOKEN:-}
+      WHISPER_FALLBACK_URL: ${LOCAL_WHISPER_URL-http://host.docker.internal:8090}/v1/audio/transcriptions
+      LLM_FALLBACK_URL: ${LOCAL_AI_URL-http://host.docker.internal:11434}/v1/chat/completions
+      LLM_FALLBACK_MODEL: qwen2.5:7b
 
   notify-service:
     <<: *node
@@ -254,6 +262,8 @@ services:
         {"prefix":"/admin/testimonials","upstream":"http://case-service:4001"},
         {"prefix":"/public/callbacks","upstream":"http://case-service:4001"},
         {"prefix":"/admin/callbacks","upstream":"http://case-service:4001"},
+        {"prefix":"/admin/analytics","upstream":"http://case-service:4001"},
+        {"prefix":"/experts/me/availability","upstream":"http://case-service:4001"},
         {"prefix":"/payments","upstream":"http://payment-service:4002"},
         {"prefix":"/payouts","upstream":"http://payment-service:4002"},
         {"prefix":"/admin/payments","upstream":"http://payment-service:4002"},
