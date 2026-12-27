@@ -259,6 +259,7 @@ services:
         {"prefix":"/public/transcript","upstream":"http://case-service:4001"},
         {"prefix":"/public/mediator","upstream":"http://case-service:4001"},
         {"prefix":"/public/testimonials","upstream":"http://case-service:4001"},
+        {"prefix":"/public/together","upstream":"http://case-service:4001"},
         {"prefix":"/admin/testimonials","upstream":"http://case-service:4001"},
         {"prefix":"/public/callbacks","upstream":"http://case-service:4001"},
         {"prefix":"/admin/callbacks","upstream":"http://case-service:4001"},
