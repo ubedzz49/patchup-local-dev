@@ -30,6 +30,19 @@
 		}
 	}
 
+	# recordings: short-lived presigned GETs only (played inline, never uploaded through here)
+	@recordings path /patchup-recordings/*
+	handle @recordings {
+		@notget not method GET HEAD
+		respond @notget 405
+		reverse_proxy objectstore:8333 {
+			header_up Host objectstore:8333
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			header_up -X-Forwarded-Port
+		}
+	}
+
 	handle {
 		reverse_proxy web:3000
 	}

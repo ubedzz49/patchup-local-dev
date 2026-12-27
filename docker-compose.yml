@@ -145,7 +145,7 @@ services:
     <<: *node
     build: ../meeting-service
     environment:
-      <<: *env
+      <<: [*env, *s3]
       PORT: "4003"
       DB_USER: patchup_meeting
       DB_PASSWORD: ${DB_PASSWORD_MEETING}
@@ -230,6 +230,8 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
       PUBLIC_ROUTES: /auth,/public,/internal
+      # suspended / banned accounts, polled every 15 s so a ban takes effect at once
+      BLOCKLIST_URL: http://identity-service:4000/internal/users/blocked
       TRUST_PROXY_HEADERS: "true"
       ROUTES: >-
         [{"prefix":"/auth","upstream":"http://identity-service:4000"},
@@ -240,6 +242,8 @@ services:
         {"prefix":"/cases","upstream":"http://case-service:4001"},
         {"prefix":"/public/party","upstream":"http://case-service:4001"},
         {"prefix":"/admin/cases","upstream":"http://case-service:4001"},
+        {"prefix":"/admin/reports","upstream":"http://case-service:4001"},
+        {"prefix":"/public/transcript","upstream":"http://case-service:4001"},
         {"prefix":"/payments","upstream":"http://payment-service:4002"},
         {"prefix":"/payouts","upstream":"http://payment-service:4002"},
         {"prefix":"/admin/payments","upstream":"http://payment-service:4002"},
